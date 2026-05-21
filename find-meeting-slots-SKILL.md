@@ -21,7 +21,7 @@ This skill is personalized per user. Before doing anything else, look in your co
 
 ## Step 2: First-run interview
 
-Tell the user something like: "Before I find slots, I'd like to learn how you prefer to schedule. You can do a **fast setup** (~2 minutes, 5 questions) covering the essentials, or a **thorough setup** (~4 minutes, ~15 questions) that captures every preference. Anything skipped in fast setup uses a sensible default and you can refine later."
+Tell the user something like: "Before I find slots, I'd like to learn how you prefer to schedule. You can do a **fast setup** (~2 minutes, 5 questions) covering the essentials, or a **thorough setup** (~6 minutes, ~14 questions) that captures every preference. Anything skipped in fast setup uses a sensible default and you can refine later."
 
 Then use `ask_user_input_v0` to ask:
 
@@ -75,8 +75,6 @@ Ask all of the following:
 12. **Busy holds** — same as fast setup
 13. **Optional-attendee events** — should they count for adjacency / consecutive counting? (No [recommended] / Yes / Ask each time)
 14. **Output format** — default vs. custom (24-hour time, one slot per line, table, etc.)
-15. **Day of Week Preferences** Do you have any preferred meeting days vs. days you want to avoid meetings on?
-16. **Time of Day Preferences** Do you prefer meetings in the morning (i.e. 8AM - 12PM) or afternoon (i.e. 12PM - 5PM) or another time of day[Note this will adjust based on your working hours]?
 
 ### Generate preferences block
 
@@ -154,7 +152,53 @@ Google Calendar's `list_events` returns events with two timezone-related fields:
 
 **The `dateTime` is the source of truth.** Do NOT apply an additional offset based on the `timeZone` field. If `dateTime` is `2026-05-21T11:30:00-04:00` and `timeZone` is `America/Los_Angeles`, the meeting is at **11:30 AM ET** (not 2:30 PM ET).
 
-When in doubt, parse the `dateTime` directly and convert to the user's preferred timezone using the offset embedded in the string.
+### The hand-transcription trap (READ THIS BEFORE WRITING CODE)
+
+The most common way this rule gets violated is **hand-transcribing events into a Python script** instead of parsing the API response programmatically. When transcribing, the brain sees `timeZone: America/Los_Angeles` and "helpfully" converts the dateTime to ET, doubling the offset.
+
+**Wrong (what fails):**
+
+```python
+# Looking at raw event: dateTime "2026-05-29T12:00:00-04:00", timeZone "America/Los_Angeles"
+# Brain thinks: "12pm Pacific, so 3pm ET" and writes:
+events = [
+    ("2026-05-29T15:00:00-04:00", "2026-05-29T16:00:00-04:00", "All-Hands (12pm PT = 3pm ET)"),
+    # ^ WRONG. The dateTime already said -04:00 = ET. Actual meeting is noon ET.
+]
+```
+
+**Right (the only safe approach):**
+
+Parse the raw JSON response and read `dateTime` directly with `datetime.fromisoformat()`. The offset in the string is the truth. Never write event times by hand into source code:
+
+```python
+import json
+from datetime import datetime
+
+with open("calendar_response.json") as f:
+    response = json.load(f)
+
+events = []
+for ev in response["events"]:
+    if ev.get("status") == "cancelled":
+        continue
+    start = ev.get("start", {}).get("dateTime")
+    end = ev.get("end", {}).get("dateTime")
+    if not start or not end:
+        continue  # all-day event, handle separately
+    events.append({
+        "start": datetime.fromisoformat(start),  # offset is in the string; trust it
+        "end": datetime.fromisoformat(end),
+        "summary": ev.get("summary", ""),
+        # ... other fields
+    })
+```
+
+If a tool result is too large to fit in context and gets saved to disk, **load it from disk in Python** rather than transcribing the visible portion. The transcription step is where the timezone error sneaks in.
+
+### Quick sanity check before reporting slots
+
+Before sending slots to the user, spot-check one or two events from the raw response: pick an event you remember the dateTime of, and confirm your final analysis treats it at the time literally shown in `dateTime` (after converting only via the offset already embedded in the string). If something feels off by a multiple of 3 hours, the LA-double-offset bug is the prime suspect.
 
 ## Updating preferences later
 
