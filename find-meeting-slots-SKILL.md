@@ -68,7 +68,7 @@ Ask all of the following:
 5. **Scheduling style** — back-to-back / buffered / limited-stretch / flexible. Same conditional follow-ups as fast setup.
 6. **Buffer minutes** (conditional)
 7. **Max consecutive meetings** (conditional)
-8. **Start time rounding** — (Options: :00 only, :00 or :30, :00 / :15 / :30 / :45, no rounding)
+8. **Start time rounding** — (Options: :00 only, :00 or :30). Slot starts are always on :00 or :30; :15/:45 starts and "no rounding" are not supported (see Step 5).
 9. **Day-of-week limits** — free text (e.g., "no Fridays after 2 PM")
 10. **Skip weekends?** — Yes / No
 11. **Skip US federal holidays?** — Yes / No / Ask each time
@@ -116,7 +116,7 @@ After collecting answers (from either path), produce the block in the exact form
    - **Optional events** — events where the user is `optionalAttendee: true`. Treatment depends on the `Optional-attendee events count` preference.
    - **Skip entirely** — declined events; events the user told us to ignore.
 
-4. **Apply the scheduling style** to find valid slots within working hours. The logic branches:
+4. **Apply the scheduling style** to find valid slots within working hours. **Before computing any free windows, round each blocker's end time *forward* to the next `:00`/`:30` increment** — a meeting ending at 1:55 opens the free window at 2:00, not 1:55. Never anchor a window to a raw, off-increment end time. Then the logic branches:
 
    **Back-to-back mode:**
    For each gap between blocks, find windows of slot-length where at least one edge touches a real meeting (or an optional/busy event the user said should count). A slot touching only ignored or fully-blocked-non-counting events is invalid — it would create a standalone meeting.
@@ -130,9 +130,11 @@ After collecting answers (from either path), produce the block in the exact form
    **Flexible mode:**
    Any window of slot-length that doesn't overlap any blocker (meetings + busy holds + optional if counted) is valid. Anchors don't matter.
 
-5. **Apply rounding and time-of-day limits.** If the preferences specify `:00 or :30` rounding and an anchor ends at `:25`, round forward to `:30` — then re-check validity (in back-to-back mode, a rounded slot must still touch an anchor; if rounding broke adjacency, drop it). When in doubt, drop rather than include a slot that violates the user's style.
+5. **Enforce `:00`/`:30` start times as a hard rule.** Every emitted slot must start exactly on `:00` or `:30` — `:15` and `:45` starts are **never** valid, regardless of when an adjacent anchor ends. If snapping a slot's start to the next `:00`/`:30` breaks adjacency in back-to-back mode, drop the slot rather than emit a `:15`/`:45` start. Apply any time-of-day limits here too. When in doubt, drop rather than include a slot that violates the user's style.
 
-6. **Output** in the user's preferred format. Default format: bulleted list, one bullet per day, slots comma-separated:
+6. **Verify the day of week before emitting any slot.** For each candidate slot, compute the weekday of its date explicitly and confirm it satisfies the user's `Skip weekends` and `Day-of-week limits` preferences **before** adding it to the output. Never infer that a day is excluded just because the calendar looks empty or sparse that day — a quiet Saturday is still a Saturday. This is a required gate: no slot may be emitted until its day-of-week has been checked.
+
+7. **Output** in the user's preferred format. Default format: bulleted list, one bullet per day, slots comma-separated:
    ```
    - M/DD - H:MM AM - H:MM PM, H:MM AM - H:MM PM, ...
    ```
@@ -141,6 +143,9 @@ After collecting answers (from either path), produce the block in the exact form
 ## Universal rules (always apply)
 
 - **Declined events are ignored entirely** — neither block time nor count.
+- **Slot starts are always `:00` or `:30`** — `:15`/`:45` starts are never valid, no matter what time an anchor ends.
+- **Check the day of week before emitting any slot** — never let a weekend or excluded day slip through because the calendar looked sparse.
+- **Round blocker end times forward to `:00`/`:30` before computing free windows** — an off-increment end (e.g. 1:55) opens the window at the next increment (2:00).
 - **Re-emit the full list on every change**, never a diff.
 - **The user's timezone preference governs display**, but parse incoming calendar data using its native offsets (see "Timezone handling" below).
 
